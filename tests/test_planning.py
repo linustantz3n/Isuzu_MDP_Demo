@@ -441,13 +441,13 @@ def test_traffic_asks_google_for_the_departure_and_uses_the_traffic_time(monkeyp
     assert seen['departureTime'] == '2027-01-15T08:00:00Z' and out['time'][0][1] == 160
 
 
-def test_driving_style_slows_only_cruising_legs_and_orders_the_energy():
+def test_driving_styles_use_dynamics_without_fixed_cruise_factors():
     m = {'distance': [[0, 10000, 2000], [10000, 0, 1], [2000, 1, 0]],
          'time': [[0, 400, 400], [400, 0, 1], [400, 1, 0]]}       # 90 km/h, and an 18 km/h city leg
     eco = be.styled_matrices(m, 'eco')
-    assert eco['time'][0][1] == round(400 / 0.9) and eco['time'][0][2] == 400
+    assert eco == m
     assert be.styled_matrices(m, 'normal') is m
-    energies = {st: be.calculate_energy_consumption(10, 90 * be.STYLE_CRUISE_FACTOR[st],
+    energies = {st: be.calculate_energy_consumption(10, 90,
                  20, 5.9, 0, 50, True, st)['energy_kwh'] for st in be.DRIVING_STYLES}
     # The NN computes profile effects; there is no fixed energy multiplier.
     assert len({round(v, 6) for v in energies.values()}) == 3

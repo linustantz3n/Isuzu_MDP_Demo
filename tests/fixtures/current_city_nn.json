@@ -1,0 +1,153 @@
+{
+  "source": "Parent project SolverEnergy, before Demo integration",
+  "model_sha256": "fddb0e4142c848a695bc4bcf568697654818de3df3027c5a22e7cdeefcca125d",
+  "cases": [
+    {
+      "input": {
+        "distance_m": 7000,
+        "duration_seconds": 600,
+        "elevation_from_m": 200,
+        "elevation_to_m": 240,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": true,
+        "id": "eco",
+        "driving_style": "eco"
+      },
+      "energy_kwh": 4.682202139709538,
+      "components_kwh": {
+        "propulsion": 2.2639212990150335,
+        "base_aux": 0.863671728819466,
+        "epto": 0.863671728819466,
+        "hvac": 0.6909373830555727
+      },
+      "duration_seconds": 621.8436447500154
+    },
+    {
+      "input": {
+        "distance_m": 7000,
+        "duration_seconds": 600,
+        "elevation_from_m": 200,
+        "elevation_to_m": 240,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": true,
+        "id": "normal",
+        "driving_style": "normal"
+      },
+      "energy_kwh": 4.807776372617752,
+      "components_kwh": {
+        "propulsion": 2.4181309397930577,
+        "base_aux": 0.8534447974373909,
+        "epto": 0.8534447974373909,
+        "hvac": 0.6827558379499127
+      },
+      "duration_seconds": 614.4802541549215
+    },
+    {
+      "input": {
+        "distance_m": 7000,
+        "duration_seconds": 600,
+        "elevation_from_m": 200,
+        "elevation_to_m": 240,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": true,
+        "id": "aggressive",
+        "driving_style": "aggressive"
+      },
+      "energy_kwh": 5.075340359391541,
+      "components_kwh": {
+        "propulsion": 2.6939515928327196,
+        "base_aux": 0.850495988056722,
+        "epto": 0.850495988056722,
+        "hvac": 0.6803967904453776
+      },
+      "duration_seconds": 612.3571114008398
+    },
+    {
+      "input": {
+        "distance_m": 10000,
+        "duration_seconds": 350,
+        "elevation_from_m": 0,
+        "elevation_to_m": 0,
+        "temperature_c": 30,
+        "gross_weight_lb": 19500,
+        "has_climate_control": true,
+        "id": "heavy_fast",
+        "driving_style": "aggressive"
+      },
+      "energy_kwh": 10.97603528906931,
+      "components_kwh": {
+        "propulsion": 9.520834298450216,
+        "base_aux": 0.5197146395068191,
+        "epto": 0.5197146395068191,
+        "hvac": 0.4157717116054553
+      },
+      "duration_seconds": 374.19454044490976
+    },
+    {
+      "input": {
+        "distance_m": 7000,
+        "duration_seconds": 600,
+        "elevation_from_m": 200,
+        "elevation_to_m": 100,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": false,
+        "id": "downhill",
+        "driving_style": "normal"
+      },
+      "energy_kwh": 2.3359429525579394,
+      "components_kwh": {
+        "propulsion": 0.6296850222350553,
+        "base_aux": 0.8531289651614421,
+        "epto": 0.8531289651614421,
+        "hvac": 0.0
+      },
+      "duration_seconds": 614.2528549162383
+    },
+    {
+      "input": {
+        "distance_m": 1,
+        "duration_seconds": 1,
+        "elevation_from_m": 0,
+        "elevation_to_m": 0,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": true,
+        "id": "short",
+        "driving_style": "eco"
+      },
+      "energy_kwh": 0.027062502148915493,
+      "components_kwh": {
+        "propulsion": 0.016574948732820616,
+        "base_aux": 0.003745554791462456,
+        "epto": 0.003745554791462456,
+        "hvac": 0.0029964438331699646
+      },
+      "duration_seconds": 2.696799449852968
+    },
+    {
+      "input": {
+        "distance_m": 0,
+        "duration_seconds": 1800,
+        "elevation_from_m": 200,
+        "elevation_to_m": 200,
+        "temperature_c": 30,
+        "gross_weight_lb": 13000,
+        "has_climate_control": true,
+        "id": "idle",
+        "driving_style": "normal"
+      },
+      "energy_kwh": 7.0,
+      "components_kwh": {
+        "propulsion": 0.0,
+        "base_aux": 2.5,
+        "epto": 2.5,
+        "hvac": 2.0
+      },
+      "duration_seconds": 1800.0
+    }
+  ]
+}

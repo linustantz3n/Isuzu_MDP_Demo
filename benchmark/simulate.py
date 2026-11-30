@@ -31,7 +31,7 @@ trace, so the three can be compared.
 import argparse
 import math
 
-from energy import energy_upper_bound_matrix_wh, energy_session, energy_metadata, styled_matrices, validate_style
+from energy import energy_upper_bound_matrix_wh, energy_session, energy_metadata, validate_style, planning_matrices
 from solvers import solve_vrp_constrained, BatteryLimitError
 from solvers import replan_route
 
@@ -156,29 +156,37 @@ def _check(ctx, node, battery, remaining, dropped, served, n, per_stop,
     p = ctx.params
     ratio = actual_sum / planned_sum if planned_sum > 0 else 1.0
     estimate = max(ratio, last_ratio or ratio)
-    # Upper-bound arcs at today's weights: loaded now, and empty-but-for-dropped-cargo on the way home
     weight_now = p["base_weight_lbs"] + per_stop * (n - len(served))
     weight_home = p["base_weight_lbs"] + per_stop * len(dropped)
-    bound = energy_upper_bound_matrix_wh(
-        ctx.dist, ctx.time, ctx.elevation_m,
-        loaded_weight_lbs=weight_now, base_weight_lbs=weight_home,
-        temperature_c=p["temperature_c"], has_climate_control=p["has_climate_control"],
-        driving_style=p["driving_style"], empty_return=False,
-    )
-    scaled = [[math.ceil(v * estimate) for v in row] for row in bound]
     path = [node, *remaining, 0]
-    need_wh = sum(scaled[path[i]][path[i + 1]] for i in range(len(path) - 1))
+    # A fixed remaining order has known loads, including dropped cargo on return.
+    # A maximum over loads of other possible orders can falsely reject the
+    # original feasible plan even when observed drain is exactly 1.
+    need_kwh = sum(leg_energy_kwh(ctx.dist, ctx.time, ctx.elevation_m, a, b,
+        weight_now - i * per_stop, p) for i, (a, b) in enumerate(zip(path, path[1:])))
+    need_wh = math.ceil(need_kwh * estimate * 1000)
     budget_wh = math.floor((battery - ctx.reserve_kwh) * 1000)
 
     newly_dropped = []
     if need_wh <= budget_wh:
         action, after = "continue", list(remaining)
-    elif scaled[node][0] > budget_wh:
-        action, after, newly_dropped = "return_to_depot", [], list(remaining)
     else:
-        result = replan_route(ctx.cost, node, 0, remaining, scaled, budget_wh, time_limit_s=replan_time_limit_s)
-        after, newly_dropped = result["route"][1:-1], result["dropped"]
-        action = "drop" if newly_dropped else "reorder"
+        # Reordered/dropped-stop alternatives need bounds over all their loads.
+        bound = energy_upper_bound_matrix_wh(
+            ctx.dist, ctx.time, ctx.elevation_m,
+            loaded_weight_lbs=weight_now, base_weight_lbs=weight_home,
+            temperature_c=p["temperature_c"], has_climate_control=p["has_climate_control"],
+            driving_style=p["driving_style"], empty_return=False,
+            weight_states=[p["base_weight_lbs"] + per_stop * left
+                           for left in range(len(dropped), n-len(served)+1)],
+        )
+        scaled = [[math.ceil(v * estimate) for v in row] for row in bound]
+        if scaled[node][0] > budget_wh:
+            action, after, newly_dropped = "return_to_depot", [], list(remaining)
+        else:
+            result = replan_route(ctx.cost, node, 0, remaining, scaled, budget_wh, time_limit_s=replan_time_limit_s)
+            after, newly_dropped = result["route"][1:-1], result["dropped"]
+            action = "drop" if newly_dropped else "reorder"
 
     return {
         **ctx.point(node, battery),
@@ -221,13 +229,16 @@ def simulate(
         raise ValueError('vehicle_styles must contain one style per truck')
     styles = [validate_style(st) for st in styles]
     per_vehicle = [dict(params, driving_style=style) for style in styles]
-    times = [styled_matrices({'distance': dist, 'time': time_s}, style)['time'] for style in styles]
-    energies = [static_energy_matrix_kwh(dist, t, elevation_m, p) for t, p in zip(times, per_vehicle)]
+    times = [planning_matrices({'distance': dist, 'time': time_s}, elevation_m,
+        (p['loaded_weight_lbs'] + p['base_weight_lbs']) / 2, p['temperature_c'],
+        p['driving_style'], p['has_climate_control'])['time'] for p in per_vehicle]
+    energies = [static_energy_matrix_kwh(dist, time_s, elevation_m, p) for p in per_vehicle]
     from .objective import _mean_arc
     norms = {'distance': _mean_arc(dist), 'time': sum(_mean_arc(t) for t in times) / k,
              'energy': sum(_mean_arc(e) for e in energies) / k}
     costs = [build_cost_matrix(objective, dist, t, e, norms) for t, e in zip(times, energies)]
-    bounds_limits = [battery_limit(dist, t, elevation_m, p) for t, p in zip(times, per_vehicle)]
+    bounds_limits = [battery_limit(dist, time_s, elevation_m, p,
+        max_stops=math.ceil(num_stops / k)) for p in per_vehicle]
     bounds, limits = zip(*bounds_limits)
     try:
         result = solve_vrp_constrained(costs[0], k,
@@ -241,8 +252,8 @@ def simulate(
     trucks = []
     for v, route in enumerate(plan):
         p = per_vehicle[v]
-        ctx = _Context({**scenario, 'time_s': times[v]}, p, costs[v])
-        used = route_energy_kwh(route, dist, times[v], elevation_m, p)
+        ctx = _Context(scenario, p, costs[v])
+        used = route_energy_kwh(route, dist, time_s, elevation_m, p)
         if used * 1000 > limits[v] + 1e-6:
             raise BatteryLimitError('NN battery recheck failed for the initial simulation plan')
         driven = _drive(ctx, route, drain, replan=True, replan_time_limit_s=replan_time_limit_s)

@@ -1,0 +1,20 @@
+{
+  "source_repository": "isuzu-mdp-2026/google-weather-physics",
+  "source_state": "Local evaluated runtime; files were not committed in source checkout",
+  "integration_changes": {
+    "energy_model/energy_nn.py": "Default loader selects the same adapted artifact as the service; inference math is unchanged",
+    "simulate_driving_v2.py": "Adds model SHA-256 and per-case error reporting"
+  },
+  "model_sha256": "fddb0e4142c848a695bc4bcf568697654818de3df3027c5a22e7cdeefcca125d",
+  "source_files_sha256": {
+    "energy_model/model_f.py": "40f71c5d80f3f08cf22c6135e5ec21ee97ca255e245515c5afa4ce973979f004",
+    "energy_model/model_e_driver.py": "817a9aba9e1998c9b83de38b42969a3774814d8be3d25de4953e835bc55ee033",
+    "energy_model/energy_nn.py": "b4657c1cd58072ef820d32f8d62470ad6744f59aa9517ad545dcbb70b179d48a",
+    "energy_model/energy_nn_variants.py": "6949993b397722aed8984196aa4aa99cc74aff0a8cf7b7ca5f8016250b4109fb",
+    "energy_model/driving_v2.py": "bde07d8f1294651ec65f03bbd2f99cfd6ea519288085fe1d196c11ffe8473acd",
+    "energy_model/city_nn_runtime.py": "2467c704cf9175273642e325c308ac3522598b0983d6492b779417dc1eed0562",
+    "energy_model/solver_energy.py": "15e943c960c0b691613de3d74b0e8ec688ca79737834ca10c81720f38c38a46e",
+    "energy_nn_results_city_adapted.json": "fddb0e4142c848a695bc4bcf568697654818de3df3027c5a22e7cdeefcca125d",
+    "simulate_driving_v2.py": "f5b6800dce6d7f5c72e66e808b152f68079231d5fa24f76876aade0abb5a4055"
+  }
+}

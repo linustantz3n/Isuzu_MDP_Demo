@@ -32,38 +32,39 @@ def trucks():
 @pytest.mark.parametrize('style', energy.DRIVING_STYLES)
 def test_nn_matches_direct_trace_features_and_forward(style):
     leg = dict(distance_m=7000, duration_seconds=600, elevation_from_m=200,
-               elevation_to_m=240, driving_style=style)
+               elevation_to_m=240, driving_style=style, gross_weight_lb=13000, temperature_c=30)
     t, v, h = aggregate_trace(leg)
-    assert t[-1] == pytest.approx(600)
+    assert t[-1] != pytest.approx(600)
     assert np.sum(.5 * (v[1:] + v[:-1]) * np.diff(t)) * 1609.344 / 3600 == pytest.approx(7000)
     trace = simulate_trace_physics(t, v, h, 86, 13000, hvac_mode='off').features
     direct = np.r_[feature_vector(trace, 86, 13000, 200 / .3048), style == 'eco', style == 'normal']
     np.testing.assert_allclose(inference.inputs(7000, 600, 200, 240, 13000, 30, style), direct)
     total, parts = energy.predict_leg(7000, 600, 200, 240, 13000, 30, style)
     assert parts['propulsion'] == pytest.approx(max(0, inference.forward(direct, inference.model()[0])[0]))
-    assert total == pytest.approx(parts['propulsion'] + 14 * 600 / 3600)
+    assert total == pytest.approx(parts['propulsion'] + 14 * t[-1] / 3600)
     assert energy.predict_leg(7000, 600, 200, 240, 13000, 30, style)[0] == total
 
 
 @pytest.mark.parametrize('style', energy.DRIVING_STYLES)
-def test_load_bound_covers_actual_predictions_at_intermediate_weights(style):
-    bound, _ = energy.predict_leg(4000, 400, 200, 150, 7000, 20, style, upper_weight=19500)
-    for weight in np.linspace(7000, 19500, 31):
-        actual, _ = energy.predict_leg(4000, 400, 200, 150, float(weight), 20, style)
-        assert actual <= bound + 1e-10
+def test_load_bound_covers_every_feasible_delivery_weight(style):
+    d, t, h = [[0, 4000], [4000, 0]], [[0, 400], [400, 0]], [200, 150]
+    states = energy.delivery_weight_states(19500, 7000, 5)
+    bound = energy.energy_upper_bound_matrix_wh(d, t, h, 19500, 7000, 20,
+                                               driving_style=style, weight_states=states)
+    for deliveries in range(1, 6):
+        for left in range(deliveries + 1):
+            weight = 7000 + 12500 * left / deliveries
+            actual, _ = energy.predict_leg(4000, 400, 200, 150, weight, 20, style)
+            assert actual * 1000 <= bound[0][1]
 
 
-def test_load_bound_finds_interior_nn_peak(monkeypatch):
-    w0, w1, b0 = np.zeros((12, 32)), np.zeros((32, 1)), np.zeros(32)
-    w0[0, :3], w1[:3, 0], b0[:3] = [1, 1, 1], [1, -2, 1], [0, -2, -4]
-    member = (np.zeros(12), np.ones(12), [w0, w1], [b0, np.zeros(1)], 0, 1)
-    monkeypatch.setattr(inference, 'inputs', lambda d, t, a, b, weight, temp, style: np.r_[weight, np.zeros(11)])
-    model = ([member], {})
-    low = inference.predict(1, 3600, 0, 0, 1, 20, 'normal', False, loaded_model=model)[0]
-    high = inference.predict(1, 3600, 0, 0, 3, 20, 'normal', False, loaded_model=model)[0]
-    bounded = inference.predict(1, 3600, 0, 0, 1, 20, 'normal', False, upper_weight=3, loaded_model=model)[0]
-    assert low == high == 11
-    assert bounded == 12
+def test_delivery_bound_catches_interior_load_peak(monkeypatch):
+    # No monotonicity assumption: an intermediate legal load can use more energy.
+    monkeypatch.setattr(energy, 'predict_leg', lambda d, t, a, b, w, *args:
+                        (10 - abs(w - 2), {}))
+    bound = energy.energy_upper_bound_matrix_wh([[0, 1], [1, 0]], [[0, 1], [1, 0]],
+        None, 3, 1, 20, weight_states=[1, 2, 3], empty_return=False)
+    assert bound[0][1] >= 10000 and bound[1][0] >= 10000
 
 
 def test_missing_or_invalid_weights_fail_without_another_model(monkeypatch, tmp_path):
@@ -187,7 +188,7 @@ def test_fleet_legs_use_each_driver_style_and_original_traffic_snapshot(profiles
         for leg in route['legs']:
             assert leg['effective_driving_style'] == style
             assert leg['energy_kwh'] == pytest.approx(energy.predict_leg(
-                leg['distance_m'], leg['time_s'], leg['elevation_from_m'], leg['elevation_to_m'],
+                leg['distance_m'], leg['reference_time_s'], leg['elevation_from_m'], leg['elevation_to_m'],
                 leg['vehicle_weight_lbs'], 20, style)[0], rel=1e-4)
 
 
