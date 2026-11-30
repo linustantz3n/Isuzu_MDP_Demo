@@ -45,7 +45,7 @@ from energy import (
     DEFAULT_BATTERY_RESERVE_PCT,
     LBS_PER_TONNE,
 )
-from energy import energy_metadata, energy_session, validate_energy_params, styled_matrices
+from energy import energy_metadata, energy_session, validate_energy_params, planning_matrices
 from energy_model.inference import ModelUnavailable
 from drivers import resolve_vehicles, assign_driver, apply_overrides, driver_key
 from driver_chat import parse_command, targets, needs_clarification, validate_model_command, ALL_TRUCKS
@@ -739,7 +739,7 @@ def route_energy_kwh(route: dict, leg: dict, energy_params: dict,
     """
     return calculate_energy_consumption(
         distance_km=route['distance_m'] / 1000,
-        avg_speed_kmh=estimate_average_speed(route['distance_m'], route['time_s']),
+        avg_speed_kmh=estimate_average_speed(route['distance_m'], route.get('reference_time_s', route['time_s'])),
         temperature_c=energy_params.get('temperature_c', 20.0),
         vehicle_weight_tonnes=leg.get('vehicle_weight_tonnes', 13000 / 2204.62),
         altitude_diff_m=leg.get('elevation_gain_m', 0.0) if altitude_diff_m is None else altitude_diff_m,
@@ -1199,12 +1199,10 @@ SPEED_PROFILES = (('city', 40), ('mixed', 60), ('highway', 90))
 # clock time at the depot (the next time its clock reads that). Without one,
 # the times are Google's typical ones, with no live traffic.
 #
-# Styles change synthetic acceleration/coasting and use an assumed cruise-speed
-# factor above 50 km/h. Energy is always predicted by City NN, with no multiplier.
+# Styles change driving_v2 acceleration/braking/coasting and noise. Provider
+# duration supplies traffic speed; unknown posted limits are not inferred.
 
 DRIVING_STYLES = ('eco', 'normal', 'aggressive')
-STYLE_CRUISE_FACTOR = {'eco': 0.90, 'normal': 1.0, 'aggressive': 1.10}
-CRUISE_KMH = 50.0
 
 
 def normalize_style(style) -> str:
@@ -1455,7 +1453,8 @@ def evaluate_route(nodes: list, kinds: list, cargo_delta: list, ctx: dict,
     + picked up), so the weight leaving node i is the start weight plus every
     delta up to and including i.
     """
-    D, T = ctx['matrices']['distance'], ctx['matrices']['time']
+    raw = ctx.get('raw_matrices', ctx['matrices'])
+    D, T = raw['distance'], raw.get('reference_time', raw['time'])
     elev = ctx['elevations'] or [0.0] * len(D)
     locations = ctx['locations']
     weight = start_weight_lbs
@@ -1470,16 +1469,19 @@ def evaluate_route(nodes: list, kinds: list, cargo_delta: list, ctx: dict,
             break
         a, b = node, nodes[i + 1]
         d, t = D[a][b], T[a][b]
-        e = calculate_energy_consumption(
+        prediction = calculate_energy_consumption(
             distance_km=d / 1000, avg_speed_kmh=estimate_average_speed(d, t),
             temperature_c=ctx['temperature_c'], vehicle_weight_tonnes=weight / LBS_PER_TONNE,
             altitude_diff_m=elev[b] - elev[a], altitude_m=elev[a],
             has_climate_control=ctx['has_climate_control'],
-            driving_style=ctx.get('driving_style', 'normal'))['energy_kwh']
+            driving_style=ctx.get('driving_style', 'normal'))
+        reference_time = t
+        t = prediction.get('duration_seconds', t)
+        e = prediction['energy_kwh']
         legs.append({
             "from": locations[a], "to": locations[b],
             "distance_m": d, "distance_mi": d / 1609.34,
-            "time_s": t, "time_min": t / 60,
+            "time_s": t, "time_min": t / 60, "reference_time_s": reference_time,
             "elevation_from_m": elev[a], "elevation_to_m": elev[b], "elevation_gain_m": elev[b] - elev[a],
             "vehicle_weight_lbs": round(weight, 1),
             "vehicle_weight_tonnes": round(weight / LBS_PER_TONNE, 3),
@@ -1624,11 +1626,14 @@ def fleet_totals(routes: list, extra: dict) -> dict:
 def vehicle_context(ctx, vehicle):
     raw = ctx.get('raw_matrices', ctx['matrices'])
     style = vehicle.get('effective_driving_style', 'normal')
-    return {**ctx, 'raw_matrices': raw, 'matrices': styled_matrices(raw, style), 'driving_style': style}
+    num = vehicle_numbers(vehicle)
+    matrices = planning_matrices(raw, ctx['elevations'], (num['gross'] + num['base']) / 2,
+                                 ctx['temperature_c'], style, ctx['has_climate_control'])
+    return {**ctx, 'raw_matrices': raw, 'matrices': matrices, 'driving_style': style}
 
 
 def fleet_objectives(contexts, weights, goals, priority=()):
-    energies = [energy_matrix_kwh(c['matrices']['distance'], c['matrices']['time'], c['elevations'],
+    energies = [energy_matrix_kwh(c['matrices']['distance'], c['raw_matrices']['time'], c['elevations'],
                 weight, c['temperature_c'], c['has_climate_control'], c['driving_style'])
                 if goal_weights(goals)['energy'] else None for c, weight in zip(contexts, weights)]
     norms = {'distance': mean_offdiag(contexts[0]['matrices']['distance']),
@@ -1644,8 +1649,8 @@ def solve_fleet(ctx: dict, vehicles_config: list, goals: dict, priority=(), time
 
     Defaults (distance only, no reserve) build the same model as
     solve_vrp_ortools: distance cost and a cap of ceil(stops / K) per truck.
-    A battery reserve adds a per-truck energy limit (planned at full load, so
-    it errs on the safe side), softens the stop cap so a big-battery truck can
+    A battery reserve adds a per-truck energy limit over every feasible
+    equal-delivery load state, softens the stop cap so a big-battery truck can
     take extra stops, and lets stops that fit nowhere be reported as unserved.
     """
     matrices, n = ctx['matrices'], len(ctx['matrices']['distance'])
@@ -1668,7 +1673,7 @@ def solve_fleet(ctx: dict, vehicles_config: list, goals: dict, priority=(), time
                   service_s=[0] + [ctx['unload_s']] * num_stops, span_cost=obj['span_coef'])
     if reserve is not None:
         energies = [energy_upper_bound_matrix_wh(
-            c['matrices']['distance'], c['matrices']['time'], c['elevations'], x['gross'], x['base'],
+            c['matrices']['distance'], c['raw_matrices']['time'], c['elevations'], x['gross'], x['base'],
             c['temperature_c'], c['has_climate_control'], c['driving_style'])
             for c, x in zip(contexts, nums)]
         kw.update(energy=energies,
@@ -1842,7 +1847,11 @@ def replan_breakdown(ctx: dict, vehicles_config: list, plan: list, event: dict, 
     for f in fleet:
         c = contexts[f['v']]
         heavy = min(MAX_GROSS_LBS, f['weight'] + stranded_lbs)
-        energies.append(sub(energy_upper_bound_matrix_wh(c['matrices']['distance'], c['matrices']['time'], ctx['elevations'], loaded_weight_lbs=heavy, base_weight_lbs=f['num']['base'], temperature_c=ctx['temperature_c'], has_climate_control=ctx['has_climate_control'], driving_style=c['driving_style'], empty_return=False)))
+        # The truck can carry its own remaining parcels plus rescued parcels.
+        # Enumerate the Cartesian product, including undelivered cargo on return.
+        states = [f['num']['base'] + own * f['cps'] + rescued * b_cps
+                  for own in range(len(f['remaining']) + 1) for rescued in range(len(stranded) + 1)]
+        energies.append(sub(energy_upper_bound_matrix_wh(c['matrices']['distance'], c['raw_matrices']['time'], ctx['elevations'], loaded_weight_lbs=heavy, base_weight_lbs=f['num']['base'], temperature_c=ctx['temperature_c'], has_climate_control=ctx['has_climate_control'], driving_style=c['driving_style'], empty_return=False, weight_states=states)))
     usable = [max(0.0, f['num']['battery_kwh'] * (1 - (reserve or 0) / 100) - f['used']) * 1000 for f in fleet]
     sol = solve_vrp_constrained(sub(obj['cost']), len(fleet), starts=starts, ends=[0] * len(fleet), vehicle_costs=[sub(o['cost']) for o in objects], vehicle_times=[sub(c['matrices']['time']) for c in active_contexts], service_s=[stop_service_s(x['kind'], ctx['unload_s']) if x['kind'] != 'start' else 0 for x in local], start_times=[f['start_time'] for f in fleet], span_cost=obj['span_coef'], energy=energies, energy_caps=usable, load_deltas=[deltas.get(i, 0) for i in range(m)], start_loads=[f['load'] for f in fleet], load_caps=[MAX_GROSS_LBS - f['num']['base'] for f in fleet], allowed=allowed, pairs=pairs, optional=True, drop_penalty=DROP_PENALTY, time_limit_s=time_limit_s or max(3, min(10, m)))
     routes, moves = ([], [])
@@ -1978,7 +1987,8 @@ def replan_tick(locations: list, elevations: list, vehicles_config: list, trucks
         cps = float(t.get('cargo_per_stop_lbs') or 0.0)
         weight = num['base'] + cps * len(remaining)
         D, T = vctx['matrices']['distance'], vctx['matrices']['time']
-        energy_kwh = energy_matrix_kwh(D, T, sub_elev, (num['base'] + weight) / 2, ctx['temperature_c'],
+        reference_time = raw['time']
+        energy_kwh = energy_matrix_kwh(D, reference_time, sub_elev, (num['base'] + weight) / 2, ctx['temperature_c'],
                                        ctx['has_climate_control'], vctx['driving_style']) \
             if goal_weights(goals)['energy'] else None
         cost = objective_matrix(vctx['matrices'], energy_kwh, goals, 1, prio)['cost']
@@ -1986,35 +1996,47 @@ def replan_tick(locations: list, elevations: list, vehicles_config: list, trucks
         cap_wh = None
         energy_wh = None
         if reserve is not None:
-            bound = energy_upper_bound_matrix_wh(D, T, sub_elev, weight, num['base'], ctx['temperature_c'],
-                                                 ctx['has_climate_control'], vctx['driving_style'])
+            bound = energy_upper_bound_matrix_wh(D, reference_time, sub_elev, weight, num['base'], ctx['temperature_c'],
+                ctx['has_climate_control'], vctx['driving_style'], empty_return=False,
+                weight_states=[num['base'] + cps * left for left in range(len(remaining) + 1)])
             energy_wh = [[math.ceil(e * drain) for e in row] for row in bound]
             cap_wh = battery_limit_wh(num['battery_kwh'], reserve) - float(t.get('used_kwh') or 0.0) * 1000
 
         current = [start, *remaining, 0]
+        current_ev = evaluate_route(current, ['start'] + ['stop'] * len(remaining) + ['depot'],
+            [0.] + [-cps] * len(remaining) + [0.], vctx, weight)
+        current_need_wh = current_ev['energy_kwh'] * drain * 1000
+        current_ok = cap_wh is None or current_need_wh <= cap_wh + 1e-6
         result = {'vehicle_index': v, 'locked_leg': t.get('locked_leg'), 'changed': False, 'alert': None,
                   'order': [nodes[k] for k in current], 'dropped': [], 'legs': [],
                   'saved_time_s': 0, 'saved_distance_m': 0, 'drain_estimate': round(drain, 3),
-                  'need_kwh': round(_route_cost(current, energy_wh) / 1000, 2) if energy_wh is not None else None,
+                  'need_kwh': round(current_need_wh / 1000, 2) if cap_wh is not None else None,
                   'budget_kwh': round(cap_wh / 1000, 2) if cap_wh is not None else None}
-        current_ok = _route_energy_ok(current, energy_wh, cap_wh)
         best, dropped = current, []
         if len(remaining) <= REPLAN_EXACT_MAX:
             feasible = [[start, *p, 0] for p in permutations(remaining)
                         if _route_energy_ok([start, *p, 0], energy_wh, cap_wh)]
+            if current_ok and current not in feasible:
+                feasible.append(current)
             if feasible:
                 best = min(feasible, key=lambda o: (_route_cost(o, cost), o != current))
-        if not _route_energy_ok(best, energy_wh, cap_wh) or len(remaining) > REPLAN_EXACT_MAX:
+        best_ok = current_ok if best == current else _route_energy_ok(best, energy_wh, cap_wh)
+        if not best_ok or len(remaining) > REPLAN_EXACT_MAX:
             try:
                 sol = replan_route_mid_drive(cost, start, 0, remaining,
                                              energy_wh if energy_wh is not None else [[0] * len(nodes) for _ in nodes],
                                              int(cap_wh) if cap_wh is not None else 10 ** 12, time_limit_s=time_limit_s)
                 best, dropped = sol['route'], sol['dropped']
+                if current_ok and dropped:
+                    best, dropped = current, []
             except BatteryLimitError:
-                result['alert'] = 'battery'
-                result['message'] = f"{vehicle_label(vcfg, v)} can't get back to the depot above its {reserve:g}% reserve, even directly."
-                out.append(result)
-                continue
+                if current_ok:
+                    best, dropped = current, []
+                else:
+                    result['alert'] = 'battery'
+                    result['message'] = f"{vehicle_label(vcfg, v)} can't get back to the depot above its {reserve:g}% reserve, even directly."
+                    out.append(result)
+                    continue
 
         if dropped:
             result['alert'] = 'unserved'
@@ -2025,8 +2047,6 @@ def replan_tick(locations: list, elevations: list, vehicles_config: list, trucks
             result['changed'] = True
             result['order'] = [nodes[k] for k in best]
             result['dropped'] = [nodes[k] for k in dropped]
-            result['saved_time_s'] = round(sum(T[a][b] for a, b in zip(current, current[1:]))
-                                           - sum(T[a][b] for a, b in zip(best, best[1:])))
             result['saved_distance_m'] = round(sum(D[a][b] for a, b in zip(current, current[1:]))
                                                - sum(D[a][b] for a, b in zip(best, best[1:])))
             # The new legs as the simulation drives them: road path, forecast time,
@@ -2034,6 +2054,9 @@ def replan_tick(locations: list, elevations: list, vehicles_config: list, trucks
             kinds = ['start'] + ['stop'] * (len(best) - 2) + ['depot']
             delta = [0.0] + [-cps] * (len(best) - 2) + [0.0]
             ev = evaluate_route(best, kinds, delta, vctx, weight)
+            result['saved_time_s'] = round(current_ev['travel_s'] - ev['travel_s'])
+            if reserve is not None and ev['energy_kwh'] * drain * 1000 > cap_wh + 1e-6:
+                raise ValueError('NN battery recheck failed for the replanned route')
             leave = (pd.Timestamp(departure_time) + pd.Timedelta(seconds=float(t['start_s']))).strftime('%Y-%m-%dT%H:%M:%S')
             measured = traffic_data.drive_on_ground_truth(raw['paths'], best, leave, ctx['unload_s'], False)
             for k, (a, b) in enumerate(zip(best, best[1:])):
@@ -2042,7 +2065,7 @@ def replan_tick(locations: list, elevations: list, vehicles_config: list, trucks
                     'to': {'lat': locations[nodes[b]]['lat'], 'lng': locations[nodes[b]]['lng']},
                     'to_label': 'Depot' if nodes[b] == 0 else short_place(locations[nodes[b]]),
                     'path': traffic_data.path_coordinates(raw['paths'][(a, b)]),
-                    'planned_s': T[a][b], 'measured_s': measured[k],
+                    'planned_s': ev['legs'][k]['time_s'], 'reference_time_s': reference_time[a][b], 'measured_s': measured[k],
                     'distance_m': D[a][b], 'energy_kwh': ev['legs'][k]['energy_kwh'],
                 })
         out.append(result)
@@ -2078,8 +2101,6 @@ def truck_limits(packs: int, temperature_c: float=20.0, has_climate_control: boo
         return e['energy_per_mile']
     rows = []
     for profile, speed in SPEED_PROFILES:
-        if speed > CRUISE_KMH:
-            speed = round(speed * STYLE_CRUISE_FACTOR[style])
         lo, hi = (kwh_per_mile(speed, empty), kwh_per_mile(speed, loaded))
         rows.append({'profile': profile, 'speed_kmh': speed, 'speed_mph': round(speed * 0.621371), 'empty_kwh_mi': round(lo, 3), 'loaded_kwh_mi': round(hi, 3), 'range_empty_mi': round(usable / lo, 1), 'range_loaded_mi': round(usable / hi, 1)})
     mixed = next((r for r in rows if r['profile'] == 'mixed'))
@@ -2513,7 +2534,6 @@ def optimize_payload(data: dict) -> dict:
         vehicles_config = [{'id': i + 1, 'name': f'Vehicle {i + 1}', 'weight_lbs': DEFAULT_WEIGHT_LBS, 'battery_kwh': DEFAULT_BATTERY_KWH} for i in range(num_vehicles)]
     vehicles_config = resolve_vehicles(vehicles_config, load_memory()['drivers'])
     driving_style = vehicles_config[0]['effective_driving_style']
-    matrices = styled_matrices(raw_matrices, driving_style)
     hk_cfg = vehicles_config[0]
     if 'weight_lbs' in hk_cfg:
         total_weight_lbs = float(hk_cfg['weight_lbs'])
@@ -2523,9 +2543,11 @@ def optimize_payload(data: dict) -> dict:
     hk_base_weight_tonnes = hk_base_weight_lbs / 2204.62
     cargo_weight_lbs = max(0.0, total_weight_lbs - hk_base_weight_lbs)
     total_weight_tonnes = total_weight_lbs / 2204.62
+    matrices = planning_matrices(raw_matrices, elevations, (total_weight_lbs + hk_base_weight_lbs) / 2,
+                                 temperature_c, driving_style, has_climate_control)
     energy_obj = None
     if goal_weights(goals)['energy'] > 0:
-        energy_obj = energy_matrix_kwh(matrices['distance'], matrices['time'], elevations, (total_weight_lbs + hk_base_weight_lbs) / 2, temperature_c, has_climate_control, driving_style)
+        energy_obj = energy_matrix_kwh(matrices['distance'], raw_matrices['time'], elevations, (total_weight_lbs + hk_base_weight_lbs) / 2, temperature_c, has_climate_control, driving_style)
     objective = objective_matrix(matrices, energy_obj, goals, 1, priority)
     matrix = objective['cost']
     hk_battery_kwh = float(hk_cfg.get('battery_kwh') or int(hk_cfg.get('battery_packs', DEFAULT_PACKS)) * PACK_KWH)
@@ -2573,27 +2595,33 @@ def optimize_payload(data: dict) -> dict:
             from_idx = order[i]
             to_idx = order[i + 1]
             distance_m = matrices['distance'][from_idx][to_idx]
-            time_s = matrices['time'][from_idx][to_idx]
+            reference_time_s = raw_matrices['time'][from_idx][to_idx]
+            time_s = reference_time_s
             distance_km = distance_m / 1000
             avg_speed_kmh = estimate_average_speed(distance_m, time_s)
             altitude_diff_m = elevations[to_idx] - elevations[from_idx]
             current_weight_lbs = total_weight_lbs - i * weight_per_stop_lbs
             current_weight_tonnes = current_weight_lbs / 2204.62
             energy_data = calculate_energy_consumption(distance_km=distance_km, avg_speed_kmh=avg_speed_kmh, temperature_c=temperature_c, vehicle_weight_tonnes=current_weight_tonnes, altitude_diff_m=altitude_diff_m, altitude_m=elevations[from_idx], has_climate_control=has_climate_control, driving_style=driving_style)
+            time_s = energy_data.get('duration_seconds', time_s)
+            avg_speed_kmh = estimate_average_speed(distance_m, time_s)
             total_energy_kwh += energy_data['energy_kwh']
-            legs.append({'from': locations[from_idx], 'to': locations[to_idx], 'distance_m': distance_m, 'distance_mi': distance_m / 1609.34, 'distance_km': distance_km, 'time_s': time_s, 'time_min': time_s / 60, 'avg_speed_kmh': avg_speed_kmh, 'avg_speed_mph': avg_speed_kmh * 0.621371, 'elevation_from_m': elevations[from_idx], 'elevation_to_m': elevations[to_idx], 'elevation_gain_m': altitude_diff_m, 'vehicle_weight_lbs': round(current_weight_lbs, 1), 'vehicle_weight_tonnes': round(current_weight_tonnes, 3), 'energy_kwh': energy_data['energy_kwh'], 'effective_driving_style': driving_style, 'energy_per_km': energy_data['energy_per_km'], 'energy_per_mile': energy_data['energy_per_mile'], 'energy_breakdown': energy_data['breakdown']})
+            legs.append({'from': locations[from_idx], 'to': locations[to_idx], 'distance_m': distance_m, 'distance_mi': distance_m / 1609.34, 'distance_km': distance_km, 'time_s': time_s, 'reference_time_s': reference_time_s, 'time_min': time_s / 60, 'avg_speed_kmh': avg_speed_kmh, 'avg_speed_mph': avg_speed_kmh * 0.621371, 'elevation_from_m': elevations[from_idx], 'elevation_to_m': elevations[to_idx], 'elevation_gain_m': altitude_diff_m, 'vehicle_weight_lbs': round(current_weight_lbs, 1), 'vehicle_weight_tonnes': round(current_weight_tonnes, 3), 'energy_kwh': energy_data['energy_kwh'], 'effective_driving_style': driving_style, 'energy_per_km': energy_data['energy_per_km'], 'energy_per_mile': energy_data['energy_per_mile'], 'energy_breakdown': energy_data['breakdown']})
         if return_to_start:
             from_idx = order[-1]
             to_idx = order[0]
             distance_m = matrices['distance'][from_idx][to_idx]
-            time_s = matrices['time'][from_idx][to_idx]
+            reference_time_s = raw_matrices['time'][from_idx][to_idx]
+            time_s = reference_time_s
             distance_km = distance_m / 1000
             avg_speed_kmh = estimate_average_speed(distance_m, time_s)
             altitude_diff_m = elevations[to_idx] - elevations[from_idx]
             energy_data = calculate_energy_consumption(distance_km=distance_km, avg_speed_kmh=avg_speed_kmh, temperature_c=temperature_c, vehicle_weight_tonnes=hk_base_weight_tonnes, altitude_diff_m=altitude_diff_m, altitude_m=elevations[from_idx], has_climate_control=has_climate_control, driving_style=driving_style)
+            time_s = energy_data.get('duration_seconds', time_s)
+            avg_speed_kmh = estimate_average_speed(distance_m, time_s)
             total_energy_kwh += energy_data['energy_kwh']
-            legs.append({'from': locations[from_idx], 'to': locations[to_idx], 'distance_m': distance_m, 'distance_mi': distance_m / 1609.34, 'distance_km': distance_km, 'time_s': time_s, 'time_min': time_s / 60, 'avg_speed_kmh': avg_speed_kmh, 'avg_speed_mph': avg_speed_kmh * 0.621371, 'elevation_from_m': elevations[from_idx], 'elevation_to_m': elevations[to_idx], 'elevation_gain_m': altitude_diff_m, 'vehicle_weight_lbs': round(base_weight_lbs, 1), 'vehicle_weight_tonnes': round(base_weight_tonnes, 3), 'energy_kwh': energy_data['energy_kwh'], 'effective_driving_style': driving_style, 'energy_per_km': energy_data['energy_per_km'], 'energy_per_mile': energy_data['energy_per_mile'], 'energy_breakdown': energy_data['breakdown'], 'return_leg': True})
-        travel_time_s = result['total_time_s']
+            legs.append({'from': locations[from_idx], 'to': locations[to_idx], 'distance_m': distance_m, 'distance_mi': distance_m / 1609.34, 'distance_km': distance_km, 'time_s': time_s, 'reference_time_s': reference_time_s, 'time_min': time_s / 60, 'avg_speed_kmh': avg_speed_kmh, 'avg_speed_mph': avg_speed_kmh * 0.621371, 'elevation_from_m': elevations[from_idx], 'elevation_to_m': elevations[to_idx], 'elevation_gain_m': altitude_diff_m, 'vehicle_weight_lbs': round(hk_base_weight_lbs, 1), 'vehicle_weight_tonnes': round(hk_base_weight_tonnes, 3), 'energy_kwh': energy_data['energy_kwh'], 'effective_driving_style': driving_style, 'energy_per_km': energy_data['energy_per_km'], 'energy_per_mile': energy_data['energy_per_mile'], 'energy_breakdown': energy_data['breakdown'], 'return_leg': True})
+        travel_time_s = sum(leg['time_s'] for leg in legs)
         unload_time_s = int(unload_time_min * 60 * num_delivery_stops)
         result['travel_time_s'] = travel_time_s
         result['unload_time_s'] = unload_time_s

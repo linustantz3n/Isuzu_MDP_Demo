@@ -22,6 +22,7 @@ from energy import (
     battery_limit_wh,
     calculate_energy_consumption,
     energy_upper_bound_matrix_wh,
+    delivery_weight_states,
     estimate_average_speed,
 )
 
@@ -61,10 +62,10 @@ def _elev(elevation_m, i):
     return elevation_m[i] if elevation_m else 0.0
 
 
-def leg_energy_kwh(dist, time, elevation_m, i, j, weight_lbs, params) -> float:
+def leg_prediction(dist, time, elevation_m, i, j, weight_lbs, params):
     d = dist[i][j]
     if i == j or d <= 0:
-        return 0.0
+        return {'energy_kwh': 0., 'duration_seconds': 0.}
     return calculate_energy_consumption(
         distance_km=d / 1000,
         avg_speed_kmh=estimate_average_speed(d, time[i][j]),
@@ -74,7 +75,11 @@ def leg_energy_kwh(dist, time, elevation_m, i, j, weight_lbs, params) -> float:
         altitude_m=_elev(elevation_m, i),
         has_climate_control=params["has_climate_control"],
         driving_style=params["driving_style"],
-    )["energy_kwh"]
+    )
+
+
+def leg_energy_kwh(dist, time, elevation_m, i, j, weight_lbs, params) -> float:
+    return leg_prediction(dist, time, elevation_m, i, j, weight_lbs, params)['energy_kwh']
 
 
 def static_energy_matrix_kwh(dist, time, elevation_m, params: dict) -> list:
@@ -84,7 +89,7 @@ def static_energy_matrix_kwh(dist, time, elevation_m, params: dict) -> list:
     return [[leg_energy_kwh(dist, time, elevation_m, i, j, w, params) for j in range(n)] for i in range(n)]
 
 
-def battery_limit(dist, time, elevation_m, params: dict):
+def battery_limit(dist, time, elevation_m, params: dict, max_stops=None):
     """(per-arc upper-bound Wh matrix, usable Wh per truck), or (None, None) if the limit is off."""
     if not params["battery_kwh"]:
         return None, None
@@ -95,18 +100,26 @@ def battery_limit(dist, time, elevation_m, params: dict):
         temperature_c=params["temperature_c"],
         has_climate_control=params["has_climate_control"],
         driving_style=params["driving_style"],
+        weight_states=delivery_weight_states(params['loaded_weight_lbs'], params['base_weight_lbs'],
+            max_stops) if max_stops is not None else None,
     )
     return bound, battery_limit_wh(params["battery_kwh"], params["battery_reserve_pct"])
 
 
-def route_energy_kwh(route: list, dist, time, elevation_m, params: dict) -> float:
+def route_prediction(route: list, dist, time, elevation_m, params: dict):
     """Weight-aware energy for one closed route [0, s1, ..., sn, 0]."""
     n_stops = len(route) - 2
     cargo = max(0.0, params["loaded_weight_lbs"] - params["base_weight_lbs"])
     per_stop = cargo / n_stops if n_stops > 0 else 0.0
-    total = 0.0
+    total = duration = 0.0
     for p in range(len(route) - 1):
         is_return = p == len(route) - 2
         weight = params["base_weight_lbs"] if is_return else params["loaded_weight_lbs"] - p * per_stop
-        total += leg_energy_kwh(dist, time, elevation_m, route[p], route[p + 1], weight, params)
-    return total
+        prediction = leg_prediction(dist, time, elevation_m, route[p], route[p + 1], weight, params)
+        total += prediction['energy_kwh']
+        duration += prediction['duration_seconds']
+    return {'energy_kwh': total, 'duration_seconds': duration}
+
+
+def route_energy_kwh(route: list, dist, time, elevation_m, params: dict) -> float:
+    return route_prediction(route, dist, time, elevation_m, params)['energy_kwh']

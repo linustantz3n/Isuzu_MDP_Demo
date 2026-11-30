@@ -52,7 +52,15 @@ def test_reorders_remaining_stops_and_keeps_the_locked_stop_first(traffic):
     assert t['changed'] and t['alert'] is None
     assert t['order'][0] == 1 and t['order'][-1] == 0 and sorted(t['order'][1:-1]) == [2, 3, 4]
     # 1→4→2→3→0 drives 9 km; any order sweeping out and back drives 7 km
-    assert t['saved_time_s'] == 120 and t['saved_distance_m'] == 2000
+    assert t['saved_time_s'] > 0 and t['saved_distance_m'] == 2000
+    def duration(order):
+        total = 0.
+        for index, (a, b) in enumerate(zip(order, order[1:])):
+            distance = abs(X[a] - X[b]) * 1000
+            total += be.calculate_energy_consumption(distance / 1000, 60, 20,
+                (7000 + 500 * (3 - index)) / be.LBS_PER_TONNE, 0, 0)['duration_seconds']
+        return total
+    assert t['saved_time_s'] == round(duration([1, 4, 2, 3, 0]) - duration(t['order']))
     assert [l['from_node'] for l in t['legs']] == t['order'][:-1]
     assert t['legs'][-1]['to_label'] == 'Depot'
     assert all(l['path'] and l['planned_s'] >= 0 and l['measured_s'] > 0 and l['energy_kwh'] > 0 for l in t['legs'])
@@ -64,6 +72,18 @@ def test_reorders_remaining_stops_and_keeps_the_locked_stop_first(traffic):
 def test_keeps_an_order_that_is_already_best(traffic):
     t = tick([state([2, 3, 4])])['trucks'][0]
     assert not t['changed'] and t['order'] == [1, 2, 3, 4, 0] and t['legs'] == []
+
+
+@pytest.mark.parametrize('exact_max', [0, 8])
+def test_preserves_feasible_current_loads_when_other_loads_exceed_budget(traffic, monkeypatch, exact_max):
+    monkeypatch.setattr(be, 'REPLAN_EXACT_MAX', exact_max)
+    monkeypatch.setattr(be, 'energy_upper_bound_matrix_wh', lambda dist, *args, **kwargs:
+        [[0 if i == j else 10**9 for j in range(len(dist))] for i in range(len(dist))])
+    goals = {**TIME_GOALS, 'battery_reserve_pct': 20}
+    t = tick([state([2, 3, 4], cps=500)], goals=goals)['trucks'][0]
+    assert not t['changed'] and t['alert'] is None and t['dropped'] == []
+    assert t['order'] == [1, 2, 3, 4, 0]
+    assert t['need_kwh'] < t['budget_kwh']
 
 
 def test_ignores_gains_below_the_threshold(traffic, monkeypatch):

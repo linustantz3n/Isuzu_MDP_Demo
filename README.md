@@ -40,11 +40,24 @@ Each truck gets its own NN costs, travel times and battery bounds. Changing a st
 can change its route or stop allocation when the objectives or battery constraints
 make that beneficial. A distance-only problem may keep the same route.
 
-The bundled `energy_nn_results_city.json` is required. All energy calculations use
+The bundled `energy_nn_results_city_adapted.json` is the default model. All energy calculations use
 City NN; no alternative model is selected at runtime. Synthetic driving traces are
 simulation inputs, not measured driver telemetry. Missing/invalid weights fail
 explicitly. Verified Eco suggestions require confirmation and never silently drop
 previously served stops or lower the reserve. See [driver workflow](docs/chat-assistant.md).
+
+The current model uses load-dependent `driving_v2` motion and simulated travel
+times. To check this exact version locally, run:
+
+```bash
+python -m pip install -r requirements.txt
+python simulate_driving_v2.py --profile all
+python -m pytest -q tests/test_current_city_nn.py tests/test_nn_drivers.py
+```
+
+See [model/version details and accuracy scope](docs/energy-model.md#selected-model-and-reproduction).
+These checks require no API key or private traffic package.
+
 
 ## Where to find things
 

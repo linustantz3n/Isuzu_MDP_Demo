@@ -2,8 +2,9 @@
 Benchmark runner: every algorithm x every fleet size on one saved scenario.
 """
 
-from energy import energy_session, energy_metadata, styled_matrices
+from energy import energy_session, energy_metadata, planning_matrices
 import json
+import math
 import os
 import time
 
@@ -91,13 +92,13 @@ def run_benchmark(
     objective = parse_objective(objective)
     energy_params = resolve_params(energy_params)
     scenario = load_scenario(scenario_id)
-    scenario = {**scenario, "time_s": styled_matrices({"distance": scenario["distance_m"], "time": scenario["time_s"]}, energy_params["driving_style"])["time"]}
     elevation_m = scenario.get("elevation_m")
     # Arc costs do not depend on K, so build the matrix once for the whole run
     energy_kwh = static_energy_matrix_kwh(scenario["distance_m"], scenario["time_s"], elevation_m, energy_params)
-    cost = build_cost_matrix(objective, scenario["distance_m"], scenario["time_s"], energy_kwh)
-    energy_bound_wh, energy_limit_wh = battery_limit(scenario["distance_m"], scenario["time_s"], elevation_m,
-                                                      energy_params)
+    planning_time = planning_matrices({'distance': scenario['distance_m'], 'time': scenario['time_s']},
+        elevation_m, (energy_params['loaded_weight_lbs'] + energy_params['base_weight_lbs']) / 2,
+        energy_params['temperature_c'], energy_params['driving_style'], energy_params['has_climate_control'])['time']
+    cost = build_cost_matrix(objective, scenario["distance_m"], planning_time, energy_kwh)
     num_stops = len(scenario["locations"]) - 1
     if fleet_sizes:
         sizes = sorted({int(k) for k in fleet_sizes})
@@ -106,6 +107,11 @@ def run_benchmark(
             raise ValueError(f"Fleet size must be between 1 and {num_stops} (got {bad})")
     else:
         sizes = list(range(1, max(1, min(int(max_vehicles), num_stops)) + 1))
+
+    # All benchmark algorithms enforce this hard stop cap. Bound only loads
+    # reachable at the largest cap among the requested fleet sizes.
+    energy_bound_wh, energy_limit_wh = battery_limit(scenario["distance_m"], scenario["time_s"],
+        elevation_m, energy_params, max_stops=math.ceil(num_stops / min(sizes)))
 
     if algorithm_ids:
         unknown = [a for a in algorithm_ids if a not in ALGORITHMS_BY_ID]

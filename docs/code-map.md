@@ -40,7 +40,7 @@ One file, in sections, top to bottom:
 | `calculate_energy_consumption(distance_km, avg_speed_kmh, temperature_c, vehicle_weight_tonnes, altitude_diff_m, altitude_m, has_climate_control=True, driving_style='normal')` | City NN for one leg → `{energy_kwh, energy_per_km, ..., breakdown}` |
 | `estimate_average_speed(distance_m, time_s)` | Leg average speed in km/h |
 | `energy_matrix_kwh(dist, time, elevation_m, weight_lbs, ...)` | City NN energy for every pair of stops at one weight (inf when unroutable) |
-| `energy_upper_bound_matrix_wh(dist, time, elevation_m, loaded_weight_lbs, base_weight_lbs, ...)` | Integer Wh per arc that never undershoots the real energy: every battery limit uses it |
+| `energy_upper_bound_matrix_wh(dist, time, elevation_m, loaded_weight_lbs, base_weight_lbs, ...)` | Integer Wh per arc bounding NN predictions over the planner's feasible discrete delivery loads |
 | `battery_limit_wh(battery_kwh, reserve_pct)` | Wh a truck may use before its reserve |
 
 ### Solver registry and recommendation ([explained here](solvers.md#how-apioptimize-decides-what-to-run))
@@ -64,7 +64,7 @@ One file, in sections, top to bottom:
 | [`vehicle_numbers`](../route_optimizer_backend.py#L1054), [`battery_fields`](../route_optimizer_backend.py#L1068), [`battery_depletion`](../route_optimizer_backend.py#L1081), [`fleet_route_payload`](../route_optimizer_backend.py#L1118), [`fleet_totals`](../route_optimizer_backend.py#L1154) | One truck's weights and battery; the battery check; where the battery runs out; a route and the fleet in the response shape |
 | [`solve_fleet`](../route_optimizer_backend.py#L1175) | **The OR-Tools fleet solve under the goals**: stop cap, battery reserve, balance, unserved stops |
 | [`replan_breakdown`](../route_optimizer_backend.py#L1298) | Breakdown re-plan: replay the plan, find each truck, move stranded stops with a pickup first |
-| [`DRIVING_STYLES`](../route_optimizer_backend.py#L702), [`styled_matrices`](../route_optimizer_backend.py#L712) | Driving style factors; the time matrix as a style drives it |
+| [`DRIVING_STYLES`](../route_optimizer_backend.py#L702), [`styled_matrices`](../route_optimizer_backend.py#L712) | Style validation; provider times are preserved, while `energy.planning_matrices` computes simulated times |
 | [`departure_in`](../route_optimizer_backend.py#L735), [`traffic_request`](../route_optimizer_backend.py#L777), [`departure_info`](../route_optimizer_backend.py#L785) | A departure read from the operator's words; the request's traffic field; the Unix time Google prices traffic for |
 | [`truck_limits`](../route_optimizer_backend.py#L1551) | Battery, payload and range of an N-pack truck; check against today's longest route |
 | [`plan_facts`](../route_optimizer_backend.py#L1673), [`plan_problem`](../route_optimizer_backend.py#L1694) | The facts a suggestion reads from a plan; its most pressing problem |

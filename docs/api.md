@@ -333,7 +333,11 @@ Resolved vehicles and routes include `driver_id`, `driver_snapshot` (`id`, `name
 A driver can be assigned only once per run. Unassigned trucks default to Normal.
 GET `/api/memory` returns profiles including stable IDs and usual styles.
 
-`energy_model` contains `name`, `model_version`, `sha256`, `adapter_version`.
+`energy_model` contains `name`, `model_version`, `sha256`, `adapter_version`,
+`simulator`, `simulator_sha256`, `duration_semantics` and `battery_bound`.
+Leg `time_s` is simulated at the actual load; `reference_time_s` preserves the
+provider traffic input. The top-level `matrices.time` remains the original provider
+matrix for subsequent solves. `energy_model.model_version` defaults to `energy_nn_v3`.
 Send it as `expected_energy_model` to dependent optimize, suggest, charging, incident
 or breakdown calls. Stale snapshots return 409; missing/invalid NN weights return 503
 with `code: model_unavailable`. Other energy model selections return 400.

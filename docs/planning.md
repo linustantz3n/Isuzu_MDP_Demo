@@ -79,8 +79,7 @@ or set to `null` / "not enforced" so the battery is only reported.
 
 - **Fleet (2+ trucks): enforced.** Each truck gets an energy limit of
   `packs × 20 kWh × (1 − reserve)`. The route energy for the limit is priced at the truck's
-  maximum NN prediction over each arc's feasible load interval, including interior
-  activation boundaries; the
+  maximum NN prediction over every feasible discrete delivery load for each arc; the
   reported energy is the NN prediction with unloading. The per-truck stop cap becomes soft, so a
   big-battery truck can take extra stops. A stop that fits no truck is left out and listed
   in `unserved` rather than silently dropped.

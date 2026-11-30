@@ -5,7 +5,7 @@ Metrics are always recomputed from the scenario's matrices, never taken from
 what an algorithm reports, so every algorithm is scored identically.
 """
 
-from .energy import resolve_params, route_energy_kwh
+from .energy import resolve_params, route_prediction
 
 METERS_PER_MILE = 1609.344
 BASELINE_FAMILY = "baseline"  # the fixed-stop-order plan, scored like an algorithm but never a reference
@@ -55,12 +55,14 @@ def score(problem, routes: list, solve_time_ms: float) -> dict:
     energy_params = resolve_params(problem.energy_params)
     per_route = []
     for r in routes:
+        prediction = route_prediction(r, problem.dist, problem.time, problem.elevation_m, energy_params)
         per_route.append({
             "route": r,
             "stops": len(r) - 2,
             "distance_m": sum(problem.dist[r[i]][r[i + 1]] for i in range(len(r) - 1)),
-            "time_s": sum(problem.time[r[i]][r[i + 1]] for i in range(len(r) - 1)),
-            "energy_kwh": route_energy_kwh(r, problem.dist, problem.time, problem.elevation_m, energy_params),
+            "time_s": prediction["duration_seconds"],
+            "reference_time_s": sum(problem.time[r[i]][r[i + 1]] for i in range(len(r) - 1)),
+            "energy_kwh": prediction["energy_kwh"],
             "cost": sum(problem.cost[r[i]][r[i + 1]] for i in range(len(r) - 1)),
         })
 
